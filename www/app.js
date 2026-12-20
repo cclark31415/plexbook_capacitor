@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.5.1";
 
 const state = {
   library: [],
@@ -383,7 +383,11 @@ function renderLibrary() {
   if (state.isOffline) {
     books = books.filter((b) => isBookStoredLocally(b));
   }
-  if (source !== "all") books = books.filter((b) => b.source === source);
+  if (source === "local") {
+    books = books.filter((b) => isBookStoredLocally(b));
+  } else if (source !== "all") {
+    books = books.filter((b) => b.source === source);
+  }
   if (query) books = books.filter((b) => b.title.toLowerCase().includes(query) || (b.author || "").toLowerCase().includes(query));
 
   books.sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title)));
