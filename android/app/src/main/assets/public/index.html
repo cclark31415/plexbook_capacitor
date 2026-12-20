@@ -59,15 +59,21 @@
   </script>
 </head>
 <body>
-  <header class="topbar">
-    <h1>PlexBook</h1>
-    <div class="user-area">
-      <button id="prefsBtn" class="btn ghost" title="Preferences" aria-label="Preferences">&#9881;</button>
-      <button id="addLocalBtn" class="btn ghost" title="Add local files" aria-label="Add local files">&#128193;</button>
-      <button id="plexStatus" class="btn ghost" hidden></button>
-      <button id="signInBtn" class="btn primary-sm">Connect Plex</button>
+  <div class="top-chrome">
+    <header class="topbar">
+      <h1>PlexBook</h1>
+      <div class="user-area">
+        <button id="prefsBtn" class="btn ghost" title="Preferences" aria-label="Preferences">&#9881;</button>
+        <button id="addLocalBtn" class="btn ghost" title="Add local files" aria-label="Add local files">&#128193;</button>
+        <button id="plexStatus" class="btn ghost" hidden></button>
+        <button id="signInBtn" class="btn primary-sm">Connect Plex</button>
+      </div>
+    </header>
+    <div id="offlineBanner" class="offline-banner" role="status" aria-live="polite" hidden>
+      <span class="offline-dot" aria-hidden="true"></span>
+      <span>Offline mode &mdash; showing locally stored books</span>
     </div>
-  </header>
+  </div>
 
   <!-- Preferences modal -->
   <div id="prefsModal" class="modal" hidden>

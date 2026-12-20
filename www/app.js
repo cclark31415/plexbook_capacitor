@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.4.3";
+const APP_VERSION = "1.5.0";
 
 const state = {
   library: [],
@@ -26,6 +26,7 @@ const state = {
   pinPollTimer: null,
   plexLibraries: [],
   selectedLibraryKeys: [],
+  isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
 };
 if (typeof window !== "undefined") {
   window.__plexbook_state = state;
@@ -79,14 +80,19 @@ function formatTime(sec) {
   return `${m}:${String(ss).padStart(2, "0")}`;
 }
 
+let _toastTimer = null;
+let _toastHideTimer = null;
 function toast(msg, ms = 2500) {
   const el = $("toast");
+  if (!el) return;
+  if (_toastTimer) clearTimeout(_toastTimer);
+  if (_toastHideTimer) clearTimeout(_toastHideTimer);
   el.textContent = msg;
   el.hidden = false;
   el.classList.add("show");
-  setTimeout(() => {
+  _toastTimer = setTimeout(() => {
     el.classList.remove("show");
-    setTimeout(() => (el.hidden = true), 300);
+    _toastHideTimer = setTimeout(() => (el.hidden = true), 300);
   }, ms);
 }
 
@@ -109,6 +115,119 @@ function loadDownloads() {
   try {
     state.downloads = JSON.parse(localStorage.getItem("plexbook_downloads")) || {};
   } catch { state.downloads = {}; }
+}
+
+function isBookDownloaded(bookId) {
+  const dl = state.downloads[bookId];
+  return !!(dl && dl.uris && dl.uris.length > 0);
+}
+
+function isBookStoredLocally(book) {
+  return !!(book && (book.source === "local" || isBookDownloaded(book.id)));
+}
+
+function inferTitleFromDownloadUri(uri) {
+  if (!uri) return "Downloaded Book";
+  try {
+    const decoded = decodeURIComponent(uri);
+    const parts = decoded.split(/[\\/]+/).filter(Boolean);
+    const idx = parts.lastIndexOf("audiobooks");
+    if (idx >= 0 && idx + 1 < parts.length - 1) {
+      return parts[idx + 1];
+    }
+    const last = parts[parts.length - 1] || "";
+    const stripped = last.replace(/\.[^.]+$/, "");
+    if (stripped) return stripped;
+  } catch {}
+  return "Downloaded Book";
+}
+
+function backfillDownloadMetadata(book, tracks) {
+  if (!book || !isBookDownloaded(book.id)) return;
+  const dl = state.downloads[book.id];
+  let changed = false;
+  if (book.title && dl.title !== book.title) { dl.title = book.title; changed = true; }
+  if (book.author !== undefined && dl.author !== (book.author || "")) { dl.author = book.author || ""; changed = true; }
+  if (book.ratingKey && dl.ratingKey !== book.ratingKey) { dl.ratingKey = book.ratingKey; changed = true; }
+  if (book.thumb && dl.thumb !== book.thumb) { dl.thumb = book.thumb; changed = true; }
+  if (tracks && tracks.length > 0 && (!dl.tracks || dl.tracks.length !== tracks.length)) {
+    dl.tracks = tracks.map((t) => ({ name: t.name, duration: t.duration || 0, container: t.container || null }));
+    changed = true;
+  }
+  if (changed) saveDownloads();
+}
+
+function hydrateDownloadedBooks() {
+  let lastPlayed = null;
+  try {
+    lastPlayed = JSON.parse(localStorage.getItem("plexbook_last_played_book_data"));
+  } catch {}
+
+  for (const [bookId, dl] of Object.entries(state.downloads)) {
+    if (!dl || !dl.uris || dl.uris.length === 0) continue;
+    if (state.library.some((b) => b.id === bookId)) continue;
+
+    const fromLastPlayed = (lastPlayed && lastPlayed.id === bookId) ? lastPlayed : null;
+    const title = dl.title || (fromLastPlayed && fromLastPlayed.title) || inferTitleFromDownloadUri(dl.uris[0]);
+    const author = dl.author || (fromLastPlayed && fromLastPlayed.author) || "";
+    const ratingKey = dl.ratingKey || (fromLastPlayed && fromLastPlayed.ratingKey) || bookId.replace(/^plex-/, "");
+    const thumb = dl.thumb || (fromLastPlayed && fromLastPlayed.thumb) || "";
+    const tracks = (dl.tracks && dl.tracks.length > 0)
+      ? dl.tracks.map((t) => ({ ...t }))
+      : (fromLastPlayed && fromLastPlayed.tracks ? fromLastPlayed.tracks.map((t) => ({ ...t })) : undefined);
+
+    state.library.push({
+      id: bookId,
+      title,
+      author,
+      source: bookId.startsWith("local-") ? "local" : "plex",
+      thumb,
+      ratingKey,
+      ...(tracks ? { tracks } : {}),
+    });
+  }
+}
+
+function updateOfflineBanner() {
+  const banner = $("offlineBanner");
+  if (banner) {
+    banner.hidden = !state.isOffline;
+  }
+}
+
+function setOfflineMode(offline, options = {}) {
+  const { silent = false } = options;
+  const nextOffline = !!offline;
+  const wasOffline = state.isOffline;
+  state.isOffline = nextOffline;
+  updateOfflineBanner();
+
+  if (nextOffline) {
+    hydrateDownloadedBooks();
+  }
+
+  if (wasOffline !== nextOffline) {
+    if (!silent) {
+      toast(nextOffline ? "Connection lost" : "Connection established");
+    }
+    renderLibrary();
+    if (!nextOffline && state.plexToken && state.selectedLibraryKeys.length > 0) {
+      loadPlexLibrary();
+    }
+  }
+}
+
+function refreshNativeNetworkStatus(options = {}) {
+  if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
+    const ms = window.Capacitor.Plugins.MediaSession;
+    if (typeof ms.getNetworkStatus === "function") {
+      ms.getNetworkStatus().then((res) => {
+        if (res && res.online !== undefined) {
+          setOfflineMode(!res.online, options);
+        }
+      }).catch(() => {});
+    }
+  }
 }
 
 function saveLibrary() {
@@ -249,6 +368,7 @@ function restoreLastPlayedBook() {
   }
 
   if (book) {
+    if (state.isOffline && !isBookStoredLocally(book)) return;
     openBook(lastBookId);
   }
 }
@@ -260,12 +380,21 @@ function renderLibrary() {
   const source = $("sourceFilter").value;
 
   let books = state.library.slice();
+  if (state.isOffline) {
+    books = books.filter((b) => isBookStoredLocally(b));
+  }
   if (source !== "all") books = books.filter((b) => b.source === source);
   if (query) books = books.filter((b) => b.title.toLowerCase().includes(query) || (b.author || "").toLowerCase().includes(query));
 
   books.sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title)));
 
   if (books.length === 0) {
+    if (state.isOffline) {
+      const hasOfflineBooks = state.library.some((b) => isBookStoredLocally(b));
+      grid.innerHTML = `<div class="empty-state"><p>${hasOfflineBooks ? "No matching offline books." : "No offline books available."}</p>
+        <p>${hasOfflineBooks ? "Try a different search or filter." : "Download books from Plex or add local files to listen offline."}</p></div>`;
+      return;
+    }
     grid.innerHTML = `<div class="empty-state"><p>${state.library.length === 0 ? "Your library is empty." : "No matching books."}</p>
       <p>${state.library.length === 0 ? "Connect a Plex server or add local files to get started." : "Try a different search."}</p></div>`;
     return;
@@ -278,7 +407,7 @@ function renderLibrary() {
       ? `<img src="${book.thumb}" alt="" loading="lazy" />`
       : `<span class="placeholder-art">&#127911;</span>`;
 
-    const isDownloaded = !!(state.downloads[book.id] && state.downloads[book.id].uris && state.downloads[book.id].uris.length);
+    const isDownloaded = isBookDownloaded(book.id);
     const sourceBadgeHtml = isDownloaded
       ? `<span class="book-card-source downloaded">&#10003; Downloaded</span>`
       : `<span class="book-card-source">${book.source}</span>`;
@@ -293,6 +422,13 @@ function renderLibrary() {
       </div>
     </div>`;
   }).join("");
+
+  grid.querySelectorAll(".book-card-art img").forEach((img) => {
+    img.addEventListener("error", () => {
+      const parent = img.parentElement;
+      if (parent) parent.innerHTML = `<span class="placeholder-art">&#127911;</span>`;
+    });
+  });
 
   grid.querySelectorAll(".book-card").forEach((card) => {
     card.addEventListener("click", () => openBook(card.dataset.bookId));
@@ -405,8 +541,14 @@ function confirmPlexLibraries() {
 
 async function loadPlexLibrary() {
   if (!state.plexToken || !state.plexServerUrl) return;
+  if (state.isOffline) {
+    hydrateDownloadedBooks();
+    renderLibrary();
+    return;
+  }
   if (state.selectedLibraryKeys.length === 0) {
     state.library = state.library.filter((b) => b.source !== "plex");
+    hydrateDownloadedBooks();
     renderLibrary();
     return;
   }
@@ -424,19 +566,30 @@ async function loadPlexLibrary() {
       const albums = await PlexAPI.getAudiobooks(state.plexServerUrl, lib.key, state.plexToken);
       for (const album of albums) {
         const hasOwnArt = album.thumb && album.thumb !== album.parentThumb;
-        state.library.push({
+        const plexBook = {
           id: "plex-" + album.ratingKey,
           title: album.title,
           author: album.parentTitle || "",
           source: "plex",
           thumb: hasOwnArt ? PlexAPI.getThumbUrl(state.plexServerUrl, album.thumb, state.plexToken) : "",
           ratingKey: album.ratingKey,
-        });
+        };
+        backfillDownloadMetadata(plexBook);
+        state.library.push(plexBook);
       }
     }
+    hydrateDownloadedBooks();
     renderLibrary();
   } catch (e) {
-    toast("Failed to load Plex library: " + e.message);
+    if (state.isOffline || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setOfflineMode(true);
+      hydrateDownloadedBooks();
+      renderLibrary();
+    } else {
+      hydrateDownloadedBooks();
+      renderLibrary();
+      toast("Failed to load Plex library: " + e.message);
+    }
   }
 }
 
@@ -563,6 +716,11 @@ async function openBook(bookId) {
   const book = state.library.find((b) => b.id === bookId);
   if (!book) return;
 
+  if (state.isOffline && !isBookStoredLocally(book)) {
+    toast("Offline mode: only locally stored books can be played.");
+    return;
+  }
+
   const requestId = ++openBookRequestId;
 
   if (state.currentBook && state.currentBook.id !== book.id) {
@@ -600,45 +758,73 @@ async function openBook(bookId) {
 
   let loadedTracks = [];
   if (book.source === "plex") {
-    try {
-      const tracks = await PlexAPI.getAlbumTracks(state.plexServerUrl, book.ratingKey, state.plexToken);
-      if (requestId !== openBookRequestId) return;
-      loadedTracks = tracks.map((t) => {
-        const part = (t.Media && t.Media[0] && t.Media[0].Part && t.Media[0].Part[0]) || {};
-        const plexChapters = (t.Chapter || []).map((c) => ({
-          name: c.tag || c.name || `Chapter ${c.index || ""}`,
-          startOffset: (c.startTimeOffset || 0) / 1000,
-          endOffset: c.endTimeOffset ? c.endTimeOffset / 1000 : undefined,
-        }));
+    const dlOffline = state.downloads[book.id];
+    if (state.isOffline && dlOffline && dlOffline.uris && dlOffline.uris.length > 0) {
+      const savedTracks = (dlOffline.tracks && dlOffline.tracks.length === dlOffline.uris.length)
+        ? dlOffline.tracks
+        : ((book.tracks && book.tracks.length === dlOffline.uris.length) ? book.tracks : []);
+      loadedTracks = dlOffline.uris.map((uri, i) => {
+        const meta = savedTracks[i] || {};
         return {
-          name: t.title,
-          duration: t.duration / 1000,
-          url: PlexAPI.getStreamUrl(state.plexServerUrl, part.key, state.plexToken),
-          container: part.container || null,
-          chapters: plexChapters,
+          name: meta.name || (dlOffline.uris.length === 1 ? book.title : `Track ${i + 1}`),
+          duration: meta.duration || 0,
+          url: toPlayableSrc(uri),
+          localUri: uri,
+          container: meta.container || null,
+          chapters: (i === 0 && dlOffline.chaptersBookId === book.id && dlOffline.chapters)
+            ? dlOffline.chapters.map((c) => ({ ...c }))
+            : ((meta.chapters || []).map((c) => ({ ...c }))),
         };
       });
-    } catch (e) {
-      if (requestId !== openBookRequestId) return;
-      console.warn("Plex track load failed, falling back to cached tracks:", e);
-      loadedTracks = (book.tracks || []).map((t) => ({ ...t, chapters: (t.chapters || []).map((c) => ({ ...c })) }));
-      if (loadedTracks.length === 0) {
-        const dlFallback = state.downloads[book.id];
-        if (dlFallback && dlFallback.uris && dlFallback.uris.length > 0) {
-          loadedTracks = dlFallback.uris.map((uri, i) => ({
-            name: dlFallback.uris.length === 1 ? book.title : `Track ${i + 1}`,
-            duration: 0,
-            url: toPlayableSrc(uri),
-            localUri: uri,
-            chapters: (i === 0 && dlFallback.chaptersBookId === book.id && dlFallback.chapters)
-              ? dlFallback.chapters.map((c) => ({ ...c }))
-              : [],
+    } else {
+      try {
+        const tracks = await PlexAPI.getAlbumTracks(state.plexServerUrl, book.ratingKey, state.plexToken);
+        if (requestId !== openBookRequestId) return;
+        loadedTracks = tracks.map((t) => {
+          const part = (t.Media && t.Media[0] && t.Media[0].Part && t.Media[0].Part[0]) || {};
+          const plexChapters = (t.Chapter || []).map((c) => ({
+            name: c.tag || c.name || `Chapter ${c.index || ""}`,
+            startOffset: (c.startTimeOffset || 0) / 1000,
+            endOffset: c.endTimeOffset ? c.endTimeOffset / 1000 : undefined,
           }));
+          return {
+            name: t.title,
+            duration: t.duration / 1000,
+            url: PlexAPI.getStreamUrl(state.plexServerUrl, part.key, state.plexToken),
+            container: part.container || null,
+            chapters: plexChapters,
+          };
+        });
+        backfillDownloadMetadata(book, loadedTracks);
+      } catch (e) {
+        if (requestId !== openBookRequestId) return;
+        console.warn("Plex track load failed, falling back to cached tracks:", e);
+        loadedTracks = (book.tracks || []).map((t) => ({ ...t, chapters: (t.chapters || []).map((c) => ({ ...c })) }));
+        if (loadedTracks.length === 0) {
+          const dlFallback = state.downloads[book.id];
+          if (dlFallback && dlFallback.uris && dlFallback.uris.length > 0) {
+            const savedTracks = (dlFallback.tracks && dlFallback.tracks.length === dlFallback.uris.length)
+              ? dlFallback.tracks
+              : [];
+            loadedTracks = dlFallback.uris.map((uri, i) => {
+              const meta = savedTracks[i] || {};
+              return {
+                name: meta.name || (dlFallback.uris.length === 1 ? book.title : `Track ${i + 1}`),
+                duration: meta.duration || 0,
+                url: toPlayableSrc(uri),
+                localUri: uri,
+                container: meta.container || null,
+                chapters: (i === 0 && dlFallback.chaptersBookId === book.id && dlFallback.chapters)
+                  ? dlFallback.chapters.map((c) => ({ ...c }))
+                  : [],
+              };
+            });
+          }
         }
-      }
-      if (loadedTracks.length === 0) {
-        toast("Failed to load tracks from server or cache.");
-        return;
+        if (loadedTracks.length === 0) {
+          toast("Failed to load tracks from server or cache.");
+          return;
+        }
       }
     }
   } else {
@@ -760,9 +946,11 @@ async function openBook(bookId) {
     if (canvas) canvas.hidden = true;
     if (art) {
       if (book.thumb) {
+        art.onerror = () => { art.style.display = "none"; };
         art.src = book.thumb;
         art.style.display = "";
       } else {
+        art.onerror = null;
         art.src = "";
         art.style.display = "none";
       }
@@ -815,6 +1003,9 @@ async function downloadCurrentBook() {
   // so navigating to another book mid-download cannot cross-contaminate state.
   const bookId = book.id;
   const bookTitle = book.title;
+  const bookAuthor = book.author || "";
+  const bookRatingKey = book.ratingKey || "";
+  const bookThumb = book.thumb || "";
   const bookTracks = state.tracks.map((t) => ({
     ...t,
     chapters: (t.chapters || []).map((c) => ({ ...c })),
@@ -898,6 +1089,15 @@ async function downloadCurrentBook() {
       uris,
       chapters: parsedChapters,
       chaptersBookId: bookId,
+      title: bookTitle,
+      author: bookAuthor,
+      ratingKey: bookRatingKey,
+      thumb: bookThumb,
+      tracks: bookTracks.map((t) => ({
+        name: t.name,
+        duration: t.duration || 0,
+        container: t.container || null,
+      })),
     };
     saveDownloads();
 
@@ -955,7 +1155,7 @@ async function deleteDownloadedBook(bookId) {
   const Filesystem = getFilesystem();
   if (Filesystem) {
     // Delete the entire parent directory recursively rather than iterating file-by-file
-    const bookDirName = safeFilename(state.library.find(b => b.id === bookId)?.title || "Unknown");
+    const bookDirName = safeFilename(state.library.find(b => b.id === bookId)?.title || dl.title || "Unknown");
     try {
       await Filesystem.rmdir({
         path: `audiobooks/${bookDirName}`,
@@ -983,9 +1183,15 @@ async function deleteDownloadedBook(bookId) {
   saveDownloads();
   toast("Downloaded files deleted.");
 
-  // Re-open the book to trigger streaming fallback and UI updates
+  // Re-open the book to trigger streaming fallback and UI updates, or return to library if offline
   if (state.currentBook && state.currentBook.id === bookId) {
-    openBook(bookId);
+    if (state.isOffline) {
+      backToLibrary();
+    } else {
+      openBook(bookId);
+    }
+  } else {
+    renderLibrary();
   }
 }
 
@@ -1709,6 +1915,10 @@ function init() {
 
   const savedLocal = loadLocalLibrary();
   state.library = savedLocal;
+  hydrateDownloadedBooks();
+
+  state.isOffline = typeof navigator !== "undefined" ? !navigator.onLine : false;
+  updateOfflineBanner();
 
   state.spectrumEnabled = localStorage.getItem("plexbook_spectrum") === "1";
   $("prefSpectrum").checked = state.spectrumEnabled;
@@ -1718,16 +1928,33 @@ function init() {
 
   updatePlexUI();
   restoreLastPlayedBook();
-  if (state.plexToken && state.selectedLibraryKeys.length > 0) {
+  if (!state.isOffline && state.plexToken && state.selectedLibraryKeys.length > 0) {
     loadPlexLibrary().then(() => {
       restoreLastPlayedBook();
     });
   }
   renderLibrary();
 
+  window.addEventListener("offline", () => {
+    setOfflineMode(true);
+  });
+  window.addEventListener("online", () => {
+    if (isNative()) {
+      refreshNativeNetworkStatus();
+    } else {
+      setOfflineMode(false);
+    }
+  });
+
   if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
     try {
       const ms = window.Capacitor.Plugins.MediaSession;
+      ms.addListener("onNetworkStatusChanged", (data) => {
+        if (data && data.online !== undefined) {
+          setOfflineMode(!data.online);
+        }
+      });
+      refreshNativeNetworkStatus({ silent: true });
       ms.addListener("onFrequencyData", (data) => {
         if (data && data.frequencies && data.frequencies.length > 0) {
           state.nativeFrequencies = data.frequencies;
@@ -1789,11 +2016,21 @@ function init() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       syncNativePlaybackState();
+      if (isNative()) {
+        refreshNativeNetworkStatus();
+      } else if (typeof navigator !== "undefined") {
+        setOfflineMode(!navigator.onLine);
+      }
     }
   });
 
   window.addEventListener("focus", () => {
     syncNativePlaybackState();
+    if (isNative()) {
+      refreshNativeNetworkStatus();
+    } else if (typeof navigator !== "undefined") {
+      setOfflineMode(!navigator.onLine);
+    }
   });
 
   // Plex auth
@@ -1947,6 +2184,7 @@ function init() {
 }
 
 async function checkForUpdates() {
+  if (state.isOffline) return;
   try {
     const dismissedUntil = parseInt(localStorage.getItem("plexbook_update_dismissed_until") || "0", 10);
     if (Date.now() < dismissedUntil) return;

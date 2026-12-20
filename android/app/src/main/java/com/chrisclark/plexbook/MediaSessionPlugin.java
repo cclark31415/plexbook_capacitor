@@ -2,9 +2,15 @@ package com.chrisclark.plexbook;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Window;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -35,6 +41,11 @@ public class MediaSessionPlugin extends Plugin {
     private ListenableFuture<MediaController> controllerFuture;
     private long lastRequestedPositionMs = 0L;
     private String lastLoadedMediaUrl = null;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Boolean lastKnownOnline = null;
+    private final Runnable emitNetworkStateRunnable = this::emitCurrentNetworkStatus;
 
     public static void emitFrequencyData(float[] freqs) {
         if (instance != null && freqs != null) {
@@ -78,10 +89,81 @@ public class MediaSessionPlugin extends Plugin {
         }
     }
 
+    private boolean isDeviceOnline() {
+        try {
+            Context context = getContext();
+            if (context == null) return true;
+            ConnectivityManager cm = connectivityManager != null
+                ? connectivityManager
+                : (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network activeNetwork = cm.getActiveNetwork();
+            if (activeNetwork == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(activeNetwork);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private void emitCurrentNetworkStatus() {
+        boolean online = isDeviceOnline();
+        if (lastKnownOnline != null && lastKnownOnline == online) {
+            return;
+        }
+        lastKnownOnline = online;
+        JSObject ret = new JSObject();
+        ret.put("online", online);
+        notifyListeners("onNetworkStatusChanged", ret);
+    }
+
+    private void registerNetworkMonitor() {
+        try {
+            Context context = getContext();
+            if (context == null) return;
+            connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    mainHandler.removeCallbacks(emitNetworkStateRunnable);
+                    mainHandler.post(emitNetworkStateRunnable);
+                }
+
+                @Override
+                public void onLost(@NonNull Network network) {
+                    mainHandler.removeCallbacks(emitNetworkStateRunnable);
+                    mainHandler.postDelayed(emitNetworkStateRunnable, 250);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
+                    mainHandler.removeCallbacks(emitNetworkStateRunnable);
+                    mainHandler.post(emitNetworkStateRunnable);
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void unregisterNetworkMonitor() {
+        mainHandler.removeCallbacks(emitNetworkStateRunnable);
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {}
+            networkCallback = null;
+        }
+    }
+
     @Override
     public void load() {
         super.load();
         instance = this;
+        registerNetworkMonitor();
         Context context = getContext();
         SessionToken sessionToken = new SessionToken(context, new ComponentName(context, PlaybackService.class));
         controllerFuture = new MediaController.Builder(context, sessionToken).buildAsync();
@@ -97,6 +179,7 @@ public class MediaSessionPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        unregisterNetworkMonitor();
         if (instance == this) {
             instance = null;
         }
@@ -163,6 +246,15 @@ public class MediaSessionPlugin extends Plugin {
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void getNetworkStatus(PluginCall call) {
+        boolean online = isDeviceOnline();
+        lastKnownOnline = online;
+        JSObject ret = new JSObject();
+        ret.put("online", online);
+        call.resolve(ret);
     }
 
     @PluginMethod

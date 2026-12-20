@@ -55,6 +55,11 @@ html, body {
 }
 
 /* Top bar */
+.top-chrome {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
 .topbar {
   display: flex;
   align-items: center;
@@ -62,12 +67,32 @@ html, body {
   padding: calc(12px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 12px calc(20px + env(safe-area-inset-left, 0px));
   background: var(--panel);
   box-shadow: var(--shadow);
-  position: sticky;
-  top: 0;
-  z-index: 100;
 }
 .topbar h1 { margin: 0; font-size: 1.4rem; color: var(--accent-dark); }
 .user-area { display: flex; align-items: center; gap: 10px; }
+
+.offline-banner[hidden] { display: none; }
+.offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px calc(14px + env(safe-area-inset-right, 0px)) 5px calc(14px + env(safe-area-inset-left, 0px));
+  background: var(--accent-light);
+  color: var(--accent-dark);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.offline-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
 
 /* Buttons */
 .btn {
