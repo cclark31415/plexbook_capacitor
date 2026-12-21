@@ -1,6 +1,6 @@
 # PlexBook
 
-**NOTE:  This project was based on Capacitor for the UI and I created a new project at https://github.com/cclark31415/plexbook based on native Kotlin for better performance**
+**NOTE:  This project was based on Capacitor for the UI and I created a new project at https://github.com/cclark31415/plexbook based on native Kotlin for better performance.  I will not be maintaining this project.**
 
 **PlexBook** is a lightweight, non-DRM audiobook player that streams directly from your Plex media server or plays local audio files on your device.  This is a third-party client and has no direct association with Plex Media Server or the official Plex clients.  It was created because Plex does support M4B playback, it merely treats them as a single file.  I wanted to be able to have greater control over the audiobook, so I created PlexBook.
 
